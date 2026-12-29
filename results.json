@@ -1,0 +1,71 @@
+{
+  "source": "HealthFlow, synthetic inpatient encounters, final model selection run, 2026-11-10",
+  "holdout": {
+    "train_rows": 8047,
+    "test_rows": 2154,
+    "train_patients": 3198,
+    "test_patients": 800,
+    "overlapping_patients": 0,
+    "threshold": 0.5,
+    "selection_metric": "average_precision",
+    "selected_model": "XGBoost",
+    "comparison": [
+      {
+        "model": "Always negative",
+        "precision": null,
+        "recall": 0,
+        "f1": 0,
+        "accuracy": 0.7776230269266481,
+        "roc_auc": 0.5,
+        "average_precision": 0.2223769730733519,
+        "tn": 1675,
+        "fp": 0,
+        "fn": 479,
+        "tp": 0,
+        "train_seconds": 0
+      },
+      {
+        "model": "Logistic regression",
+        "precision": 0.5347137637028014,
+        "recall": 0.9164926931106472,
+        "f1": 0.6753846153846154,
+        "accuracy": 0.8040854224698236,
+        "roc_auc": 0.8956383011871747,
+        "average_precision": 0.6417622606875943,
+        "tn": 1293,
+        "fp": 382,
+        "fn": 40,
+        "tp": 439,
+        "train_seconds": 0.025746310999991806
+      },
+      {
+        "model": "XGBoost",
+        "precision": 0.5897771952817824,
+        "recall": 0.9394572025052192,
+        "f1": 0.7246376811594203,
+        "accuracy": 0.841225626740947,
+        "roc_auc": 0.91631820023058,
+        "average_precision": 0.7030741634958929,
+        "tn": 1362,
+        "fp": 313,
+        "fn": 29,
+        "tp": 450,
+        "train_seconds": 0.1722492180000046
+      }
+    ]
+  },
+  "dashboard": {
+    "prediction_rows": 10201,
+    "dashboard_rows": 10201,
+    "mismatches": 0,
+    "actual_positive": 1745,
+    "predicted_positive": 3332,
+    "refresh_dropped": 0,
+    "full_data_confusion_matrix": {
+      "tn": 6744,
+      "fp": 1712,
+      "fn": 125,
+      "tp": 1620
+    }
+  }
+}

@@ -1,0 +1,504 @@
+{
+  "Comment": "For review only. The original Step Functions integration preview uses project-specific resources. Identifiers are placeholders.",
+  "StartAt": "PromoteLandingToRaw",
+  "States": {
+    "PromoteLandingToRaw": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Output": "{% $states.result.Payload %}",
+      "Arguments": {
+        "Payload": "{% $states.input %}",
+        "FunctionName": "arn:aws:lambda:us-east-1:<AWS_ACCOUNT_ID>:function:healthflow-promote-landing-to-raw:$LATEST"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Next": "StartRawCrawler"
+    },
+    "StartRawCrawler": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:startCrawler",
+      "Arguments": {
+        "Name": "healthflow_raw_crawler"
+      },
+      "Output": "{% $states.input %}",
+      "Next": "WaitForRawCrawler"
+    },
+    "WaitForRawCrawler": {
+      "Type": "Wait",
+      "Seconds": 10,
+      "Next": "CheckRawCrawler"
+    },
+    "CheckRawCrawler": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getCrawler",
+      "Arguments": {
+        "Name": "healthflow_raw_crawler"
+      },
+      "Output": "{% $merge([$states.input, {'crawler_state': $states.result.Crawler.State}]) %}",
+      "Next": "RawCrawlerComplete"
+    },
+    "RawCrawlerComplete": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $states.input.crawler_state = 'READY' %}",
+          "Next": "CleanProcessedBatch"
+        }
+      ],
+      "Default": "WaitForRawCrawler"
+    },
+    "CleanProcessedBatch": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Arguments": {
+        "Payload": {
+          "ingest_date": "{% $states.input.ingest_date %}",
+          "run_id": "{% $states.input.run_id %}"
+        },
+        "FunctionName": "arn:aws:lambda:us-east-1:<AWS_ACCOUNT_ID>:function:healthflow-clean-batch-output:$LATEST"
+      },
+      "Output": "{% $states.result.Payload %}",
+      "Next": "LoadProcessedPatients"
+    },
+    "LoadProcessedPatients": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"INSERT INTO healthflow_processed.patients SELECT id, TRY_CAST(NULLIF(birthdate, '') AS DATE), TRY_CAST(NULLIF(deathdate, '') AS DATE), ssn, drivers, passport, prefix, first, middle, last, suffix, maiden, marital, race, ethnicity, gender, birthplace, address, city, state, county, CAST(fips AS VARCHAR), CAST(zip AS VARCHAR), lat, lon, healthcare_expenses, healthcare_coverage, income, ingest_date, run_id FROM healthflow_raw.patients WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "LoadProcessedEncounters"
+    },
+    "LoadProcessedEncounters": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"INSERT INTO healthflow_processed.encounters SELECT id, TRY(CAST(from_iso8601_timestamp(start) AS TIMESTAMP)), TRY(CAST(from_iso8601_timestamp(stop) AS TIMESTAMP)), patient, organization, provider, payer, encounterclass, CAST(code AS VARCHAR), description, base_encounter_cost, total_claim_cost, payer_coverage, CASE WHEN reasoncode IS NULL THEN NULL ELSE CAST(CAST(reasoncode AS BIGINT) AS VARCHAR) END, reasondescription, ingest_date, run_id FROM healthflow_raw.encounters WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "LoadProcessedConditions"
+    },
+    "LoadProcessedConditions": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"INSERT INTO healthflow_processed.conditions SELECT TRY_CAST(NULLIF(start,'') AS DATE), TRY_CAST(NULLIF(stop,'') AS DATE), patient, encounter, system, CAST(code AS VARCHAR), description, ingest_date, run_id FROM healthflow_raw.conditions WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "LoadProcessedMedications"
+    },
+    "LoadProcessedMedications": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"INSERT INTO healthflow_processed.medications SELECT TRY(CAST(from_iso8601_timestamp(start) AS TIMESTAMP)), TRY(CAST(from_iso8601_timestamp(stop) AS TIMESTAMP)), patient, payer, encounter, CAST(code AS VARCHAR), description, base_cost, payer_coverage, dispenses, totalcost, CASE WHEN reasoncode IS NULL THEN NULL ELSE CAST(CAST(reasoncode AS BIGINT) AS VARCHAR) END, reasondescription, ingest_date, run_id FROM healthflow_raw.medications WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "LoadProcessedProcedures"
+    },
+    "LoadProcessedProcedures": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"INSERT INTO healthflow_processed.procedures SELECT TRY(CAST(from_iso8601_timestamp(start) AS TIMESTAMP)), TRY(CAST(from_iso8601_timestamp(stop) AS TIMESTAMP)), patient, encounter, system, CAST(code AS VARCHAR), description, base_cost, CASE WHEN reasoncode IS NULL THEN NULL ELSE CAST(CAST(reasoncode AS BIGINT) AS VARCHAR) END, reasondescription, ingest_date, run_id FROM healthflow_raw.procedures WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "ValidateProcessedBatch"
+    },
+    "ValidateProcessedBatch": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"SELECT IF( (SELECT COUNT(*) FROM healthflow_raw.patients WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') = (SELECT COUNT(*) FROM healthflow_processed.patients WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') AND (SELECT COUNT(*) FROM healthflow_raw.encounters WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') = (SELECT COUNT(*) FROM healthflow_processed.encounters WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') AND (SELECT COUNT(*) FROM healthflow_raw.conditions WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') = (SELECT COUNT(*) FROM healthflow_processed.conditions WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') AND (SELECT COUNT(*) FROM healthflow_raw.medications WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') = (SELECT COUNT(*) FROM healthflow_processed.medications WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') AND (SELECT COUNT(*) FROM healthflow_raw.procedures WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') = (SELECT COUNT(*) FROM healthflow_processed.procedures WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"') AND (SELECT COUNT(*) FROM healthflow_processed.encounters e LEFT JOIN healthflow_processed.patients p ON e.patient=p.id WHERE e.ingest_date='\" & $states.input.ingest_date & \"' AND e.run_id='\" & $states.input.run_id & \"' AND p.id IS NULL)=0 AND (SELECT COUNT(*) FROM healthflow_processed.conditions c LEFT JOIN healthflow_processed.encounters e ON c.encounter=e.id WHERE c.ingest_date='\" & $states.input.ingest_date & \"' AND c.run_id='\" & $states.input.run_id & \"' AND e.id IS NULL)=0 AND (SELECT COUNT(*) FROM healthflow_processed.medications m LEFT JOIN healthflow_processed.encounters e ON m.encounter=e.id WHERE m.ingest_date='\" & $states.input.ingest_date & \"' AND m.run_id='\" & $states.input.run_id & \"' AND e.id IS NULL)=0 AND (SELECT COUNT(*) FROM healthflow_processed.procedures pr LEFT JOIN healthflow_processed.encounters e ON pr.encounter=e.id WHERE pr.ingest_date='\" & $states.input.ingest_date & \"' AND pr.run_id='\" & $states.input.run_id & \"' AND e.id IS NULL)=0, 1, CAST('QUALITY_CHECK_FAILED' AS INTEGER)) AS quality_gate\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropDimPatient"
+    },
+    "DropDimPatient": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.dim_patient",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateDimPatient"
+    },
+    "CreateDimPatient": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.dim_patient WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/dim_patient/pipeline_run=\" & $states.context.Execution.Name & \"/') AS SELECT id AS patient_id, birthdate, deathdate, gender, race, ethnicity, marital, city, state, zip, income, healthcare_expenses, healthcare_coverage FROM healthflow_processed.patients WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropFactEncounter"
+    },
+    "DropFactEncounter": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.fact_encounter",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateFactEncounter"
+    },
+    "CreateFactEncounter": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.fact_encounter WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/fact_encounter/pipeline_run=\" & $states.context.Execution.Name & \"/') AS SELECT id AS encounter_id, patient AS patient_id, start AS encounter_start, stop AS encounter_stop, organization AS organization_id, provider AS provider_id, payer AS payer_id, encounterclass, code, description, base_encounter_cost, total_claim_cost, payer_coverage, (total_claim_cost-payer_coverage) AS patient_responsibility, date_diff('minute', start, stop) AS encounter_duration_minutes, reasoncode, reasondescription FROM healthflow_processed.encounters WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropFactCondition"
+    },
+    "DropFactCondition": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.fact_condition",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateFactCondition"
+    },
+    "CreateFactCondition": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.fact_condition WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/fact_condition/pipeline_run=\" & $states.context.Execution.Name & \"/') AS SELECT patient AS patient_id, encounter AS encounter_id, start AS condition_start, stop AS condition_stop, system, code, description FROM healthflow_processed.conditions WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropFactMedication"
+    },
+    "DropFactMedication": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.fact_medication",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateFactMedication"
+    },
+    "CreateFactMedication": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.fact_medication WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/fact_medication/pipeline_run=\" & $states.context.Execution.Name & \"/') AS SELECT patient AS patient_id, encounter AS encounter_id, payer AS payer_id, start AS medication_start, stop AS medication_stop, code, description, base_cost, payer_coverage, dispenses, totalcost, reasoncode, reasondescription FROM healthflow_processed.medications WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropFactProcedure"
+    },
+    "DropFactProcedure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.fact_procedure",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateFactProcedure"
+    },
+    "CreateFactProcedure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.fact_procedure WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/fact_procedure/pipeline_run=\" & $states.context.Execution.Name & \"/') AS SELECT patient AS patient_id, encounter AS encounter_id, start AS procedure_start, stop AS procedure_stop, system, code, description, base_cost, reasoncode, reasondescription FROM healthflow_processed.procedures WHERE ingest_date='\" & $states.input.ingest_date & \"' AND run_id='\" & $states.input.run_id & \"'\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropDimDate"
+    },
+    "DropDimDate": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.dim_date",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateDimDate"
+    },
+    "CreateDimDate": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.dim_date WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/dim_date/pipeline_run=\" & $states.context.Execution.Name & \"/') AS WITH b AS (SELECT CAST(MIN(encounter_start) AS DATE) min_date, CAST(MAX(encounter_start) AS DATE) max_date FROM healthflow_curated.fact_encounter), d AS (SELECT CAST(x AS DATE) date_value FROM b CROSS JOIN UNNEST(sequence(CAST(min_date AS TIMESTAMP),CAST(max_date AS TIMESTAMP),INTERVAL '1' DAY)) t(x)) SELECT date_value AS date_key, year(date_value) AS year, quarter(date_value) AS quarter, month(date_value) AS month_number, date_format(CAST(date_value AS TIMESTAMP),'%M') AS month_name, day(date_value) AS day_of_month, day_of_week(date_value) AS day_of_week_number, date_format(CAST(date_value AS TIMESTAMP),'%W') AS day_of_week_name, week(date_value) AS week_of_year, CASE WHEN day_of_week(date_value) IN (6,7) THEN true ELSE false END AS is_weekend FROM d\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "DropReadmissionFeatures"
+    },
+    "DropReadmissionFeatures": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "DROP TABLE IF EXISTS healthflow_curated.patient_readmission_features",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "CreateReadmissionFeatures"
+    },
+    "CreateReadmissionFeatures": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Arguments": {
+        "QueryString": "{% \"CREATE TABLE healthflow_curated.patient_readmission_features WITH (format='PARQUET', write_compression='SNAPPY', external_location='s3://<PROJECT_BUCKET>/curated/patient_readmission_features/pipeline_run=\" & $states.context.Execution.Name & \"/') AS WITH inpatient AS (SELECT * FROM healthflow_curated.fact_encounter WHERE encounterclass='inpatient'), next_admission AS (SELECT i.encounter_id, MIN(n.encounter_start) AS next_inpatient_start FROM inpatient i LEFT JOIN inpatient n ON i.patient_id=n.patient_id AND n.encounter_start>i.encounter_stop GROUP BY i.encounter_id), prior_counts AS (SELECT i.encounter_id, COUNT(e.encounter_id) AS prior_encounter_count, COUNT_IF(e.encounterclass='inpatient') AS prior_inpatient_count FROM inpatient i LEFT JOIN healthflow_curated.fact_encounter e ON i.patient_id=e.patient_id AND e.encounter_start<i.encounter_start GROUP BY i.encounter_id), cc AS (SELECT encounter_id, COUNT(*) condition_count FROM healthflow_curated.fact_condition GROUP BY encounter_id), mc AS (SELECT encounter_id, COUNT(*) medication_count FROM healthflow_curated.fact_medication GROUP BY encounter_id), pc AS (SELECT encounter_id, COUNT(*) procedure_count FROM healthflow_curated.fact_procedure GROUP BY encounter_id) SELECT i.encounter_id, i.patient_id, i.encounter_start, i.encounter_stop, date_diff('year',p.birthdate,CAST(i.encounter_stop AS DATE)) AS age_at_discharge, p.gender, i.encounter_duration_minutes, i.total_claim_cost, i.patient_responsibility, COALESCE(pr.prior_encounter_count,0) AS prior_encounter_count, COALESCE(pr.prior_inpatient_count,0) AS prior_inpatient_count, COALESCE(cc.condition_count,0) AS condition_count, COALESCE(mc.medication_count,0) AS medication_count, COALESCE(pc.procedure_count,0) AS procedure_count, CASE WHEN na.next_inpatient_start IS NOT NULL AND date_diff('day',CAST(i.encounter_stop AS DATE),CAST(na.next_inpatient_start AS DATE)) BETWEEN 0 AND 30 THEN 1 ELSE 0 END AS readmitted_30d FROM inpatient i JOIN healthflow_curated.dim_patient p ON i.patient_id=p.patient_id LEFT JOIN next_admission na ON i.encounter_id=na.encounter_id LEFT JOIN prior_counts pr ON i.encounter_id=pr.encounter_id LEFT JOIN cc ON i.encounter_id=cc.encounter_id LEFT JOIN mc ON i.encounter_id=mc.encounter_id LEFT JOIN pc ON i.encounter_id=pc.encounter_id\" %}",
+        "WorkGroup": "primary",
+        "ResultConfiguration": {
+          "OutputLocation": "s3://<PROJECT_BUCKET>/athena-results/"
+        }
+      },
+      "Output": "{% $states.input %}",
+      "Next": "PrepareReadmissionAutomation"
+    },
+    "PipelineSucceeded": {
+      "Type": "Succeed"
+    },
+    "PrepareReadmissionAutomation": {
+      "Type": "Pass",
+      "Assign": {
+        "hf_processing_job": "{% 'hf-readmission-' & $uuid() %}",
+        "hf_ingestion_id": "{% 'hf-refresh-' & $uuid() %}",
+        "hf_refresh_checks": 0
+      },
+      "Next": "RunReadmissionScript"
+    },
+    "RunReadmissionScript": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sagemaker:createProcessingJob.sync",
+      "TimeoutSeconds": 3600,
+      "Arguments": {
+        "ProcessingJobName": "{% $hf_processing_job %}",
+        "RoleArn": "arn:aws:iam::<AWS_ACCOUNT_ID>:role/<PROCESSING_ROLE>",
+        "AppSpecification": {
+          "ImageUri": "<IMAGE_REGISTRY>.dkr.ecr.us-east-1.amazonaws.com/sagemaker-scikit-learn:1.4-2-py312-cpu-py3",
+          "ContainerEntrypoint": [
+            "python3",
+            "/opt/ml/processing/input/code/bootstrap.py"
+          ],
+          "ContainerArguments": [
+            "--job-name",
+            "{% $hf_processing_job %}"
+          ]
+        },
+        "ProcessingInputs": [
+          {
+            "InputName": "code",
+            "S3Input": {
+              "S3Uri": "s3://<PROJECT_BUCKET>/pipeline-code/readmission-e2e/<CODE_REVISION>/",
+              "LocalPath": "/opt/ml/processing/input/code",
+              "S3DataType": "S3Prefix",
+              "S3InputMode": "File",
+              "S3DataDistributionType": "FullyReplicated"
+            }
+          }
+        ],
+        "ProcessingResources": {
+          "ClusterConfig": {
+            "InstanceCount": 1,
+            "InstanceType": "ml.m5.xlarge",
+            "VolumeSizeInGB": 20
+          }
+        },
+        "StoppingCondition": {
+          "MaxRuntimeInSeconds": 2700
+        },
+        "Environment": {
+          "AWS_DEFAULT_REGION": "us-east-1"
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "HealthFlow"
+          },
+          {
+            "Key": "Purpose",
+            "Value": "ReadmissionAutomation"
+          }
+        ]
+      },
+      "Output": "{% $merge([$states.input, {'sagemaker_processing_job': $hf_processing_job}]) %}",
+      "Next": "StartDashboardRefresh"
+    },
+    "StartDashboardRefresh": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:quicksight:createIngestion",
+      "TimeoutSeconds": 60,
+      "Arguments": {
+        "AwsAccountId": "<AWS_ACCOUNT_ID>",
+        "DataSetId": "<QUICKSIGHT_DATASET>",
+        "IngestionId": "{% $hf_ingestion_id %}",
+        "IngestionType": "FULL_REFRESH"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "QuickSight.ThrottlingException",
+            "QuickSight.InternalFailureException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "QuickSight.ResourceExistsException"
+          ],
+          "Output": "{% $states.input %}",
+          "Next": "WaitForDashboardRefresh"
+        }
+      ],
+      "Output": "{% $states.input %}",
+      "Next": "WaitForDashboardRefresh"
+    },
+    "WaitForDashboardRefresh": {
+      "Type": "Wait",
+      "Seconds": 15,
+      "Next": "CheckDashboardRefresh"
+    },
+    "CheckDashboardRefresh": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:quicksight:describeIngestion",
+      "TimeoutSeconds": 60,
+      "Arguments": {
+        "AwsAccountId": "<AWS_ACCOUNT_ID>",
+        "DataSetId": "<QUICKSIGHT_DATASET>",
+        "IngestionId": "{% $hf_ingestion_id %}"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "QuickSight.ThrottlingException",
+            "QuickSight.InternalFailureException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Assign": {
+        "hf_refresh_checks": "{% $hf_refresh_checks + 1 %}"
+      },
+      "Output": "{% $merge([$states.input, {'quicksight_ingestion': $states.result.Ingestion}]) %}",
+      "Next": "DashboardRefreshComplete"
+    },
+    "DashboardRefreshComplete": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Condition": "{% $states.input.quicksight_ingestion.IngestionStatus = 'COMPLETED' and $exists($states.input.quicksight_ingestion.RowInfo.RowsIngested) and $states.input.quicksight_ingestion.RowInfo.RowsIngested > 0 and $states.input.quicksight_ingestion.RowInfo.RowsDropped = 0 %}",
+          "Next": "PipelineSucceeded"
+        },
+        {
+          "Condition": "{% $states.input.quicksight_ingestion.IngestionStatus in ['FAILED', 'CANCELLED', 'COMPLETED'] %}",
+          "Next": "DashboardRefreshFailed"
+        },
+        {
+          "Condition": "{% $hf_refresh_checks >= 120 %}",
+          "Next": "DashboardRefreshTimedOut"
+        },
+        {
+          "Condition": "{% $states.input.quicksight_ingestion.IngestionStatus in ['INITIALIZED', 'QUEUED', 'RUNNING'] %}",
+          "Next": "WaitForDashboardRefresh"
+        }
+      ],
+      "Default": "DashboardRefreshFailed"
+    },
+    "DashboardRefreshFailed": {
+      "Type": "Fail",
+      "Error": "HealthFlow.DashboardRefreshFailed",
+      "Cause": "{% $string($states.input.quicksight_ingestion) %}"
+    },
+    "DashboardRefreshTimedOut": {
+      "Type": "Fail",
+      "Error": "HealthFlow.DashboardRefreshTimedOut",
+      "Cause": "SPICE refresh did not complete within 120 status checks. Inspect the ingestion before retrying."
+    }
+  },
+  "QueryLanguage": "JSONata"
+}

@@ -1,0 +1,17 @@
+"""Install the notebook's model-library versions, then run in a fresh process."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+base = Path(__file__).resolve().parent
+deps = '/opt/ml/processing/healthflow-runtime'
+packages = ['numpy==1.26.4', 'pandas==2.3.3', 'scikit-learn==1.7.2',
+            'scipy==1.15.3', 'joblib==1.5.2', 'pyarrow==19.0.1', 'boto3==1.40.0',
+            'python-dateutil==2.9.0.post0', 'threadpoolctl==3.6.0', 'xgboost==2.1.4']
+subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+                       '--no-cache-dir', '--only-binary=:all:', '--target', deps, *packages])
+os.environ['PYTHONPATH'] = deps + os.pathsep + os.environ.get('PYTHONPATH', '')
+os.environ.setdefault('OMP_NUM_THREADS', '2')
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '2')
+os.execv(sys.executable, [sys.executable, str(base/'healthflow_score.py'), *sys.argv[1:]])
