@@ -1,0 +1,22 @@
+name: Offline verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run synthetic encounter and batch quality tests
+        run: python -m unittest -v local.test_features local.test_batch_quality
+      - name: Verify recorded workflow and results
+        run: python verify.py
