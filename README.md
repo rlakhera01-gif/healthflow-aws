@@ -2,7 +2,9 @@
 
 **Rahul Lakhera · NJIT master's project · 2026**
 
-I built a pipeline that turns five synthetic healthcare datasets into a QuickSight dashboard of inpatient encounters and 30-day readmissions. In the final run, **all 10,201 scored encounters reached the dashboard**. The refresh dropped zero rows and the predictions matched the saved output.
+I built a pipeline that turns five synthetic healthcare datasets into a QuickSight dashboard of inpatient encounters and 30-day readmissions.
+
+In the final run, **all 10,201 scored encounters reached the dashboard**. The refresh dropped zero rows and the predictions matched the saved output.
 
 [Step Functions workflow](reference/workflow.asl.json) · [Athena SQL](sql) · [Scoring code](reference/healthflow_score.py) · [Recorded results](results.json) · [Operations guide](docs/operations.md)
 
@@ -25,11 +27,15 @@ The first command produces four rows from a small SQLite database. The second ru
 | A join inflates counts | Encounter A has two medications and three procedures. Joining their detail rows directly would produce six combinations. | [Aggregate events](local/features.sql) before joining. A stays one row with counts of two and three. |
 | An older batch hides a missing patient | Change A to reference a patient who appears only in a previous batch. A lookup on patient ID alone would succeed. | [Validate both the ID and the batch](local/demo.py). The demo rejects the record. |
 
-The second check tightens the [archived Athena query](sql/06_validate_processed_batch.sql), which scopes the child rows to a batch and joins parent records by ID alone. The [operations guide](docs/operations.md) explains how to investigate a mismatch. The local tests also cover overlapping visits, outpatient visits and returns on days 30 and 31.
+The second check tightens the [archived Athena query](sql/06_validate_processed_batch.sql), which scopes the child rows to a batch and joins parent records by ID alone.
+
+The [operations guide](docs/operations.md) explains how to investigate a mismatch. The local tests also cover overlapping visits, outpatient visits and returns on days 30 and 31.
 
 ## Architecture
 
-CodeBuild runs Synthea and writes five CSV files to S3. I start Step Functions separately once the batch is present. The recorded workflow took 32 minutes and 29 seconds, excluding data generation.
+CodeBuild runs Synthea and writes five CSV files to S3. I start Step Functions separately once the batch is present.
+
+The recorded workflow took 32 minutes and 29 seconds, excluding data generation.
 
 ```mermaid
 flowchart TD
@@ -49,8 +55,11 @@ flowchart TD
 ## What to inspect
 
 1. [Batch validation](sql/06_validate_processed_batch.sql) compares raw and processed counts and checks that clinical records have matching patients or encounters.
+
 2. [Encounter facts](sql/08_create_fact_encounter.sql) sit alongside condition, medication and procedure facts. Patient and date dimensions support reporting. The processed tables use ingestion dates and run IDs. The curated tables represent the selected batch.
+
 3. [Feature construction](sql/13_create_readmission_features.sql) aggregates prior visits and clinical records to one row per inpatient encounter. The label uses the next qualifying admission within 30 days.
+
 4. [Training and scoring](reference/healthflow_score.py) separates patients across training and holdout sets, compares candidates using average precision, then refits the selected model on all encounters before publishing predictions.
 
 ![The patient dimension joins to encounters. Clinical facts are aggregated before the scored view.](docs/encounters.png)
@@ -64,7 +73,9 @@ The November 10, 2026 run used 8,047 training encounters from 3,198 patients and
 | Logistic regression | 0.6418 | 0.8956 | 40 |
 | XGBoost | 0.7031 | 0.9163 | 29 |
 
-This holdout informed model selection. A separate independent test would be needed to estimate performance after selection. The dashboard uses all 10,201 encounters after refitting, including 1,745 observed readmissions and 3,332 positive predictions. The data are synthetic. These results have no established clinical validity.
+This holdout informed model selection. A separate independent test would be needed to estimate performance after selection. The dashboard uses all 10,201 encounters after refitting, including 1,745 observed readmissions and 3,332 positive predictions.
+
+The data are synthetic. These results have no established clinical validity.
 
 ![Full cohort with 10,201 encounters and the refitted model’s prediction counts](docs/cohort.png)
 
@@ -72,23 +83,33 @@ This holdout informed model selection. A separate independent test would be need
 
 ## Additional batch quality checks
 
-The [batch diagnostics query](sql/14_batch_quality_checks.sql) is a portfolio extension of the original quality gate. It returns 19 named checks covering per-table row-count differences, empty primary tables, null and duplicate keys, bidirectional patient/encounter key reconciliation, and event-to-encounter/patient consistency. All parent and child inputs are scoped to both the selected ingestion date and run ID.
+The [batch diagnostics query](sql/14_batch_quality_checks.sql) is a portfolio extension of the original quality gate. It returns **19 named checks** covering per-table row-count differences, empty primary tables, null and duplicate keys, bidirectional patient/encounter key reconciliation, and event-to-encounter/patient consistency.
 
-The query is read-only. A pipeline integrating it must inspect all 19 results and stop before publication if any violation is nonzero. It does not change the historical workflow or claim to have been deployed on AWS. The regression suite executes the same SQL over synthetic SQLite partitions, including failures that equal source/target counts alone would miss.
+All parent and child inputs are scoped to both the selected ingestion date and run ID.
+
+The query is read-only. A pipeline integrating it must inspect all 19 results and stop before publication if any violation is nonzero. It does not change the historical workflow or claim to have been deployed on AWS.
+
+The regression suite executes the same SQL over synthetic SQLite partitions, including failures that equal source/target counts alone would miss.
 
 ```bash
 python -m unittest -v local.test_features local.test_batch_quality
 python verify.py
 ```
 
-This verifies 16 local regression tests and the recorded workflow consistency. Production adoption still requires Athena integration and orchestration testing.
+This verifies **16 local regression tests** and the recorded workflow consistency. Production adoption still requires Athena integration and orchestration testing.
 
 ## Check the saved results locally
 
-[The verification script](verify.py) walks the 35-state reference workflow, reconciles the recorded split and dashboard counts, checks confusion-matrix arithmetic and verifies model selection against the saved scores. It requires only the Python standard library. It cannot independently recalculate ROC AUC or average precision from aggregate results.
+[The verification script](verify.py) walks the 35-state reference workflow, reconciles the recorded split and dashboard counts, checks confusion-matrix arithmetic and verifies model selection against the saved scores. It requires only the Python standard library.
+
+It cannot independently recalculate ROC AUC or average precision from aggregate results.
 
 ## Reproduction scope
 
-This repository is a reviewable project snapshot. The 13 SQL files were extracted from the archived Step Functions integration preview. The separately saved final scoring script and [bootstrap reference](reference/bootstrap.py.txt) include the later XGBoost comparison. The workflow preview predates that revision. The aggregate results come from the final evaluation and validation outputs.
+This repository is a reviewable project snapshot. The 13 SQL files were extracted from the archived Step Functions integration preview.
 
-Account identifiers, bucket names, code revisions and deployment-specific references have been replaced with placeholders. Direct execution of the cloud scoring entry point is disabled. The original AWS resources, deployment permissions, Lambda packages and dashboard are outside the snapshot. The local check does not deploy resources, train models or connect to AWS.
+The separately saved final scoring script and [bootstrap reference](reference/bootstrap.py.txt) include the later XGBoost comparison. The workflow preview predates that revision. The aggregate results come from the final evaluation and validation outputs.
+
+Account identifiers, bucket names, code revisions and deployment-specific references have been replaced with placeholders.
+
+Direct execution of the cloud scoring entry point is disabled. The original AWS resources, deployment permissions, Lambda packages and dashboard are outside the snapshot. The local check does not deploy resources, train models or connect to AWS.
