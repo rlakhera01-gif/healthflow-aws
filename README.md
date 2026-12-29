@@ -2,43 +2,49 @@
 
 **Rahul Lakhera · NJIT master's project · 2026**
 
-How can an analyst tell whether a dashboard reflects the latest completed batch? HealthFlow checks each stage from the five synthetic source files through the QuickSight refresh. The final run reconciled **10,201 inpatient encounters** with **zero prediction mismatches** and **zero rows dropped**.
+I built a pipeline that turns five synthetic healthcare datasets into a QuickSight dashboard of inpatient encounters and 30-day readmissions. In the final run, **all 10,201 scored encounters reached the dashboard**. The refresh dropped zero rows and the predictions matched the saved output.
 
-[Workflow](reference/workflow.asl.json) · [Athena SQL](sql) · [Scoring source](reference/healthflow_score.py) · [Recorded results](results.json)
+[Step Functions workflow](reference/workflow.asl.json) · [Athena SQL](sql) · [Scoring code](reference/healthflow_score.py) · [Recorded results](results.json) · [Operations guide](docs/operations.md)
 
-## Run an example in under a minute
+## Run the local example
 
-With Python 3.10 or later, run both commands from the repository root. They use the standard library and require no cloud credentials.
+Use Python 3.10 or later from the repository root. The example and tests use only the standard library.
 
 ```bash
 python3 local/demo.py
+python3 -m unittest -v local.test_features
 python3 verify.py
 ```
 
-The [SQLite example](local/features.sql) generates four inpatient feature rows from a small fixture. Encounter A has two medication records and three procedure records. It stays one row, with counts of two and three. A return on day 30 is positive and a return on day 31 is negative. The demo then introduces a patient from the wrong batch and verifies that validation stops processing.
+The first command produces four rows from a small SQLite database. The second runs [seven regression tests](local/test_features.py). The last checks the archived workflow and reconciles the recorded results. All three run offline.
+
+## Two ways the numbers can go wrong
+
+| Failure | How to reproduce it | Check |
+|---|---|---|
+| A join inflates counts | Encounter A has two medications and three procedures. Joining their detail rows directly would produce six combinations. | [Aggregate events](local/features.sql) before joining. A stays one row with counts of two and three. |
+| An older batch hides a missing patient | Change A to reference a patient who appears only in a previous batch. A lookup on patient ID alone would succeed. | [Validate both the ID and the batch](local/demo.py). The demo rejects the record. |
+
+The second check tightens the [archived Athena query](sql/06_validate_processed_batch.sql), which scopes the child rows to a batch and joins parent records by ID alone. The [operations guide](docs/operations.md) explains how to investigate a mismatch. The local tests also cover overlapping visits, outpatient visits and returns on days 30 and 31.
 
 ## Architecture
 
+CodeBuild runs Synthea and writes five CSV files to S3. I start Step Functions separately once the batch is present. The recorded workflow took 32 minutes and 29 seconds, excluding data generation.
+
 ```mermaid
 flowchart TD
-   A["CodeBuild runs Synthea"] --> B["S3 landing area"]
-   B -->|"Start Step Functions separately"| C["Lambda and Glue crawler"]
-   C --> D["Athena loads partitioned Parquet"]
-   D --> E{"Counts and joins valid?"}
-   E -->|No| Z["Stop and investigate"]
-   E -->|Yes| F["Dimensions, facts and features"]
-   F --> G["SageMaker Processing"]
-   G --> H{"Do predictions reconcile?"}
-   H -->|No| Z
-   H -->|Yes| I["QuickSight SPICE refresh"]
-   I --> J{"Complete with no drops?"}
-   J -->|No| Z
-   J -->|Yes| K["Accept the batch"]
+    A["S3 landing files"] --> B["Lambda promotes the batch and Glue catalogs it"]
+    B --> C["Athena writes partitioned Parquet"]
+    C --> D{"Counts and relationships valid?"}
+    D -->|Yes| E["Build two dimensions, four facts and encounter features"]
+    E --> F["SageMaker compares models and scores encounters"]
+    F --> G{"Predictions reconciled?"}
+    G -->|Yes| H["Refresh QuickSight SPICE and check row counts"]
+    D -->|No| I["Stop and investigate"]
+    G -->|No| I
+    H -->|Failed or dropped rows| I
+    H -->|Complete| J["Accept the batch"]
 ```
-
-I implemented batch processing, the analytical model, readmission features, model comparison and dashboard refresh checks. Synthea generated the patient histories. The two starts are intentional. CodeBuild creates the files, then a separately started state machine handles the remaining work.
-
-[Operational walkthrough and failure checks](docs/operations.md)
 
 ## What to inspect
 
