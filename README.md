@@ -70,6 +70,19 @@ This holdout informed model selection. A separate independent test would be need
 
 *Full-data comparison from the final report. These counts describe the refitted dashboard model. The table above uses only the held-out patients.*
 
+## Additional batch quality checks
+
+The [batch diagnostics query](sql/14_batch_quality_checks.sql) is a portfolio extension of the original quality gate. It returns 19 named checks covering per-table row-count differences, empty primary tables, null and duplicate keys, bidirectional patient/encounter key reconciliation, and event-to-encounter/patient consistency. All parent and child inputs are scoped to both the selected ingestion date and run ID.
+
+The query is read-only. A pipeline integrating it must inspect all 19 results and stop before publication if any violation is nonzero. It does not change the historical workflow or claim to have been deployed on AWS. The regression suite executes the same SQL over synthetic SQLite partitions, including failures that equal source/target counts alone would miss.
+
+```bash
+python -m unittest -v local.test_features local.test_batch_quality
+python verify.py
+```
+
+This verifies 16 local regression tests and the recorded workflow consistency. Production adoption still requires Athena integration and orchestration testing.
+
 ## Check the saved results locally
 
 [The verification script](verify.py) walks the 35-state reference workflow, reconciles the recorded split and dashboard counts, checks confusion-matrix arithmetic and verifies model selection against the saved scores. It requires only the Python standard library. It cannot independently recalculate ROC AUC or average precision from aggregate results.
